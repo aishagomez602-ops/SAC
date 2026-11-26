@@ -2819,6 +2819,51 @@ button {
   font-size: 11px;
   line-height: 1.5;
   color: var(--muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.sac-notification-reply {
+  margin-top: 12px;
+}
+
+.sac-notification-reply-panel {
+  display: grid;
+  gap: 12px;
+  margin-top: 12px;
+  padding: 14px;
+  border: 1px solid #eee9e4;
+  border-radius: 12px;
+  background: #fffaf5;
+}
+
+.sac-notification-reply-panel form {
+  display: grid;
+  gap: 8px;
+}
+
+.sac-notification-reply-panel .sac-textarea {
+  height: auto;
+  min-height: 100px;
+  resize: vertical;
+  background: #ffffff;
+}
+
+.sac-notification-reply-item {
+  padding-bottom: 10px;
+  border-bottom: 1px solid #eee9e4;
+}
+
+.sac-notification-reply-item strong,
+.sac-notification-reply-item time {
+  display: block;
+  color: #78716c;
+  font-size: 10px;
+}
+
+.sac-notification-reply-item p {
+  margin: 5px 0;
+  color: #44403c;
 }
 
 .sac-notification-time {

@@ -417,6 +417,147 @@ router.get(
     }
 );
 
+router.get(
+    "/contacto/:id/respuestas",
+    verificarToken,
+    verificarAdministrador,
+    async (req, res) => {
+        const contactId = Number(req.params.id);
+        if (!Number.isInteger(contactId) || contactId <= 0) {
+            return res.status(400).json({
+                ok: false,
+                mensaje: "El identificador de la consulta no es válido"
+            });
+        }
+
+        try {
+            const [respuestas] = await conexion.query(
+                `SELECT
+                    r.id_respuesta,
+                    r.mensaje,
+                    r.fecha_respuesta,
+                    CONCAT(u.nombre, ' ', u.apellido) AS administrador
+                 FROM respuestas_contacto r
+                 INNER JOIN usuarios u ON u.id_usuario = r.id_administrador
+                 WHERE r.id_contacto = ?
+                 ORDER BY r.fecha_respuesta ASC`,
+                [contactId]
+            );
+            return res.json({ ok: true, respuestas });
+        } catch (error) {
+            console.error(error);
+            return res.status(500).json({
+                ok: false,
+                mensaje: "No se pudieron obtener las respuestas de la consulta"
+            });
+        }
+    }
+);
+
+router.post(
+    "/contacto/:id/responder",
+    verificarToken,
+    verificarAdministrador,
+    async (req, res) => {
+        const contactId = Number(req.params.id);
+        const mensaje = typeof req.body.mensaje === "string" ? req.body.mensaje.trim() : "";
+        if (!Number.isInteger(contactId) || contactId <= 0) {
+            return res.status(400).json({
+                ok: false,
+                mensaje: "El identificador de la consulta no es válido"
+            });
+        }
+        if (mensaje.length < 1 || mensaje.length > 2000) {
+            return res.status(400).json({
+                ok: false,
+                mensaje: "La respuesta debe tener entre 1 y 2000 caracteres"
+            });
+        }
+
+        let connection;
+        let transactionStarted = false;
+        try {
+            connection = await conexion.getConnection();
+            await connection.beginTransaction();
+            transactionStarted = true;
+
+            const [consultas] = await connection.query(
+                `SELECT id_contacto, id_usuario, asunto
+                 FROM contacto
+                 WHERE id_contacto = ?
+                 FOR UPDATE`,
+                [contactId]
+            );
+            if (consultas.length === 0) {
+                await connection.rollback();
+                transactionStarted = false;
+                return res.status(404).json({
+                    ok: false,
+                    mensaje: "Consulta de contacto no encontrada"
+                });
+            }
+
+            const consulta = consultas[0];
+            const [result] = await connection.query(
+                `INSERT INTO respuestas_contacto
+                    (id_contacto, id_administrador, mensaje)
+                 VALUES (?, ?, ?)`,
+                [contactId, req.usuario.id_usuario, mensaje]
+            );
+            const [respuestas] = await connection.query(
+                `SELECT
+                    r.id_respuesta,
+                    r.mensaje,
+                    r.fecha_respuesta,
+                    CONCAT(u.nombre, ' ', u.apellido) AS administrador
+                 FROM respuestas_contacto r
+                 INNER JOIN usuarios u ON u.id_usuario = r.id_administrador
+                 WHERE r.id_respuesta = ?`,
+                [result.insertId]
+            );
+
+            await connection.query(
+                `INSERT INTO notificaciones
+                    (id_usuario, id_reporte, id_contacto, tipo, mensaje)
+                 VALUES (?, NULL, ?, 'respuesta_contacto', ?)`,
+                [
+                    consulta.id_usuario,
+                    contactId,
+                    `Recibiste una respuesta a tu consulta "${consulta.asunto}":\n\n${mensaje}`
+                ]
+            );
+            await connection.query(
+                `UPDATE notificaciones
+                 SET leida = TRUE
+                 WHERE id_usuario = ? AND id_contacto = ? AND tipo = 'contacto'`,
+                [req.usuario.id_usuario, contactId]
+            );
+            await connection.commit();
+            transactionStarted = false;
+
+            return res.status(201).json({
+                ok: true,
+                respuesta: respuestas[0]
+            });
+        } catch (error) {
+            console.error(error);
+            if (connection && transactionStarted) {
+                try {
+                    await connection.rollback();
+                } catch (rollbackError) {
+                    console.error("No se pudo revertir la respuesta de contacto.", rollbackError);
+                }
+            }
+            return res.status(500).json({
+                ok: false,
+                mensaje: "No se pudo enviar la respuesta"
+            });
+        } finally {
+            if (connection) connection.release();
+        }
+    }
+);
+
 
 // ========================================
 // CAMBIAR ROL

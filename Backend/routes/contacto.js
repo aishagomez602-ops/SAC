@@ -17,12 +17,60 @@ router.post("/", verificarToken, verificarVecino, async (req, res) => {
         });
     }
 
+    let connection;
+    let transactionStarted = false;
     try {
-        await conexion.query(
+        connection = await conexion.getConnection();
+        await connection.beginTransaction();
+        transactionStarted = true;
+
+        const [administradores] = await connection.query(
+            `SELECT id_usuario
+             FROM usuarios
+             WHERE rol = 'administrador'`
+        );
+        if (administradores.length === 0) {
+            throw new Error("No hay administradores para recibir la consulta de contacto");
+        }
+
+        const [usuarios] = await connection.query(
+            `SELECT nombre, apellido, email
+             FROM usuarios
+             WHERE id_usuario = ?`,
+            [req.usuario.id_usuario]
+        );
+        if (usuarios.length === 0) {
+            throw new Error("No se encontró el usuario que envía la consulta");
+        }
+
+        const [consultaCreada] = await connection.query(
             `INSERT INTO contacto (id_usuario, asunto, mensaje)
              VALUES (?, ?, ?)`,
             [req.usuario.id_usuario, asunto, mensaje]
         );
+
+        const usuario = usuarios[0];
+        const nombreCompleto = `${usuario.nombre} ${usuario.apellido}`.trim();
+        const mensajeNotificacion =
+            `Nueva consulta de contacto de ${nombreCompleto} (${usuario.email}).\n` +
+            `Asunto: ${asunto}\n\n${mensaje}`;
+        const valoresNotificacion = administradores
+            .map(() => "(?, NULL, ?, 'contacto', ?)")
+            .join(", ");
+        const parametrosNotificacion = administradores.flatMap((administrador) => [
+            administrador.id_usuario,
+            consultaCreada.insertId,
+            mensajeNotificacion
+        ]);
+
+        await connection.query(
+            `INSERT INTO notificaciones
+                (id_usuario, id_reporte, id_contacto, tipo, mensaje)
+             VALUES ${valoresNotificacion}`,
+            parametrosNotificacion
+        );
+        await connection.commit();
+        transactionStarted = false;
 
         return res.status(201).json({
             ok: true,
@@ -30,10 +78,19 @@ router.post("/", verificarToken, verificarVecino, async (req, res) => {
         });
     } catch (error) {
         console.error(error);
+        if (connection && transactionStarted) {
+            try {
+                await connection.rollback();
+            } catch (rollbackError) {
+                console.error("No se pudo revertir la consulta de contacto.", rollbackError);
+            }
+        }
         return res.status(500).json({
             ok: false,
             mensaje: "No se pudo enviar tu consulta"
         });
+    } finally {
+        if (connection) connection.release();
     }
 });
 

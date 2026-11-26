@@ -1351,10 +1351,18 @@ function ReportDetail({ navigateTo, user, onLogout, reportId }) {
 
 /* Pantalla 8: Notificaciones */
 function NotificationsScreen({ navigateTo, user, onLogout }) {
+  const isAdmin = isAdministrator(user);
   const [notifications, setNotifications] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [updating, setUpdating] = useState(false);
+  const [expandedReplyContactId, setExpandedReplyContactId] = useState(null);
+  const [contactReplies, setContactReplies] = useState({});
+  const [replyDrafts, setReplyDrafts] = useState({});
+  const [loadingRepliesFor, setLoadingRepliesFor] = useState(null);
+  const [sendingReplyFor, setSendingReplyFor] = useState(null);
+  const [replyError, setReplyError] = useState("");
+  const [replySuccess, setReplySuccess] = useState("");
   const [browserPermission, setBrowserPermission] = useState(() => {
     if (typeof window === "undefined" || !("Notification" in window)) return "unsupported";
     if (!window.isSecureContext) return "insecure";
@@ -1395,6 +1403,64 @@ function NotificationsScreen({ navigateTo, user, onLogout }) {
     }
   };
 
+  const handleToggleContactReplies = async (contactId) => {
+    if (expandedReplyContactId === contactId) {
+      setExpandedReplyContactId(null);
+      setReplyError("");
+      setReplySuccess("");
+      return;
+    }
+
+    setExpandedReplyContactId(contactId);
+    setReplyError("");
+    setReplySuccess("");
+    if (Object.prototype.hasOwnProperty.call(contactReplies, contactId)) return;
+
+    setLoadingRepliesFor(contactId);
+    try {
+      const response = await apiFetch(`/admin/contacto/${contactId}/respuestas`);
+      setContactReplies((current) => ({ ...current, [contactId]: response.respuestas || [] }));
+    } catch (requestError) {
+      console.error("No se pudieron cargar las respuestas de la consulta.", requestError);
+      setReplyError(requestError.message || "No se pudieron cargar las respuestas.");
+    } finally {
+      setLoadingRepliesFor(null);
+    }
+  };
+
+  const handleSendContactReply = async (event, contactId) => {
+    event.preventDefault();
+    const mensaje = String(replyDrafts[contactId] || "").trim();
+    if (!mensaje) {
+      setReplyError("Escribí una respuesta antes de enviarla.");
+      return;
+    }
+
+    setSendingReplyFor(contactId);
+    setReplyError("");
+    setReplySuccess("");
+    try {
+      const response = await apiFetch(`/admin/contacto/${contactId}/responder`, {
+        method: "POST",
+        body: JSON.stringify({ mensaje })
+      });
+      setContactReplies((current) => ({
+        ...current,
+        [contactId]: [...(current[contactId] || []), response.respuesta]
+      }));
+      setReplyDrafts((current) => ({ ...current, [contactId]: "" }));
+      setNotifications((current) => current.map((item) => (
+        item.id_contacto === contactId ? { ...item, leida: true } : item
+      )));
+      setReplySuccess("Respuesta enviada; el vecino la verá en sus notificaciones.");
+    } catch (requestError) {
+      console.error("No se pudo responder la consulta de contacto.", requestError);
+      setReplyError(requestError.message || "No se pudo enviar la respuesta.");
+    } finally {
+      setSendingReplyFor(null);
+    }
+  };
+
   const handleRequestNotificationPermission = async () => {
     setPermissionError("");
     try {
@@ -1406,7 +1472,10 @@ function NotificationsScreen({ navigateTo, user, onLogout }) {
     }
   };
 
-  const hasUnread = notifications.some((item) => !item.leida);
+  const notificationsVisible = isAdmin
+    ? notifications.filter((item) => item.tipo === "contacto")
+    : notifications;
+  const hasUnread = notificationsVisible.some((item) => !item.leida);
 
   return (
     <AppLayout activeNav="notificaciones" navigateTo={navigateTo} user={user} onLogout={onLogout}>
@@ -1438,7 +1507,7 @@ function NotificationsScreen({ navigateTo, user, onLogout }) {
       {!loading && !error && (
         <div className="sac-notifications-toolbar">
           <p>
-            {notifications.length} {notifications.length === 1 ? "notificación" : "notificaciones"}
+            {notificationsVisible.length} {notificationsVisible.length === 1 ? "notificación" : "notificaciones"}
           </p>
           {hasUnread && (
             <button
@@ -1454,10 +1523,10 @@ function NotificationsScreen({ navigateTo, user, onLogout }) {
       )}
       <div className="sac-notifications-list">
         {loading && <p className="sac-admin-empty">Cargando notificaciones...</p>}
-        {!loading && !error && notifications.length === 0 && (
+        {!loading && !error && notificationsVisible.length === 0 && (
           <p className="sac-admin-empty sac-notifications-empty">Todavía no tenés notificaciones.</p>
         )}
-        {notifications.map((item) => {
+        {notificationsVisible.map((item) => {
           const date = item.fecha_notificacion ? new Date(item.fecha_notificacion) : null;
           return (
             <div className={`sac-notification-card ${item.leida ? "" : "unread"}`} key={item.id_notificacion}>
@@ -1466,13 +1535,82 @@ function NotificationsScreen({ navigateTo, user, onLogout }) {
               </div>
               <div className="sac-notification-content">
                 <div className="sac-notification-heading">
-                  <h3>{item.tipo === "estado" ? "Actualización de tu reporte" : "Notificación"}</h3>
+                  <h3>
+                    {item.tipo === "estado"
+                      ? "Actualización de tu reporte"
+                      : item.tipo === "contacto"
+                        ? "Nueva consulta de contacto"
+                        : item.tipo === "respuesta_contacto"
+                          ? "Respuesta a tu consulta"
+                        : "Notificación"}
+                  </h3>
                   {!item.leida && <span className="sac-notification-new">Nueva</span>}
                 </div>
                 <p>{item.mensaje}</p>
                 <time className="sac-notification-time" dateTime={date && !Number.isNaN(date.getTime()) ? date.toISOString() : undefined}>
                   {date && !Number.isNaN(date.getTime()) ? date.toLocaleString("es-AR") : ""}
                 </time>
+                {isAdmin && item.tipo === "contacto" && Number.isInteger(Number(item.id_contacto)) && Number(item.id_contacto) > 0 && (
+                  <div className="sac-notification-reply">
+                    <button
+                      className="sac-notifications-mark-read"
+                      type="button"
+                      onClick={() => handleToggleContactReplies(item.id_contacto)}
+                      aria-expanded={expandedReplyContactId === item.id_contacto}
+                    >
+                      {expandedReplyContactId === item.id_contacto ? "Cerrar respuestas" : "Responder"}
+                    </button>
+                    {expandedReplyContactId === item.id_contacto && (
+                      <div className="sac-notification-reply-panel">
+                        {loadingRepliesFor === item.id_contacto && <p>Cargando respuestas...</p>}
+                        {(contactReplies[item.id_contacto] || []).map((reply) => (
+                          <article className="sac-notification-reply-item" key={reply.id_respuesta}>
+                            <strong>{reply.administrador || "Administración"}</strong>
+                            <p>{reply.mensaje}</p>
+                            <time>
+                              {reply.fecha_respuesta
+                                ? new Date(reply.fecha_respuesta).toLocaleString("es-AR")
+                                : ""}
+                            </time>
+                          </article>
+                        ))}
+                        {contactReplies[item.id_contacto]?.length === 0 && !loadingRepliesFor && (
+                          <p>Todavía no hay respuestas para esta consulta.</p>
+                        )}
+                        {replyError && expandedReplyContactId === item.id_contacto && (
+                          <p className="error-message" role="alert">{replyError}</p>
+                        )}
+                        {replySuccess && expandedReplyContactId === item.id_contacto && (
+                          <p className="success-message" role="status">{replySuccess}</p>
+                        )}
+                        <form onSubmit={(event) => handleSendContactReply(event, item.id_contacto)}>
+                          <label className="sac-label" htmlFor={`respuesta-contacto-${item.id_contacto}`}>
+                            Tu respuesta
+                          </label>
+                          <textarea
+                            id={`respuesta-contacto-${item.id_contacto}`}
+                            className="sac-textarea"
+                            value={replyDrafts[item.id_contacto] || ""}
+                            onChange={(event) => setReplyDrafts((current) => ({
+                              ...current,
+                              [item.id_contacto]: event.target.value
+                            }))}
+                            maxLength={2000}
+                            rows={4}
+                            required
+                          />
+                          <button
+                            className="sac-primary-btn"
+                            type="submit"
+                            disabled={sendingReplyFor === item.id_contacto}
+                          >
+                            {sendingReplyFor === item.id_contacto ? "Enviando..." : "Enviar respuesta"}
+                          </button>
+                        </form>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           );
@@ -2013,7 +2151,6 @@ function ChangePasswordScreen({ navigateTo, user, onLogout }) {
 function AdminScreen({ navigateTo, user, onLogout }) {
   const [reportes, setReportes] = useState([]);
   const [usuarios, setUsuarios] = useState([]);
-  const [consultas, setConsultas] = useState([]);
   const [estados, setEstados] = useState([]);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState("todos");
@@ -2033,13 +2170,12 @@ function AdminScreen({ navigateTo, user, onLogout }) {
       const results = await Promise.allSettled([
         apiFetch("/admin/reportes"),
         apiFetch("/admin/usuarios"),
-        apiFetch("/admin/estados"),
-        apiFetch("/admin/contacto")
+        apiFetch("/admin/estados")
       ]);
       if (!active) return;
 
       const failures = [];
-      const [reportsResult, usersResult, statesResult, contactsResult] = results;
+      const [reportsResult, usersResult, statesResult] = results;
       if (reportsResult.status === "fulfilled") {
         setReportes(reportsResult.value.reportes || []);
       } else {
@@ -2058,13 +2194,6 @@ function AdminScreen({ navigateTo, user, onLogout }) {
         console.error("No se pudieron cargar los estados administrativos.", statesResult.reason);
         failures.push(`Estados: ${statesResult.reason.message || "no disponibles"}`);
       }
-      if (contactsResult.status === "fulfilled") {
-        setConsultas(contactsResult.value.consultas || []);
-      } else {
-        console.error("No se pudieron cargar las consultas de contacto.", contactsResult.reason);
-        failures.push(`Contacto: ${contactsResult.reason.message || "no disponible"}`);
-      }
-
       if (failures.length) setError(`No se pudieron cargar todos los datos. ${failures.join(". ")}`);
       setLoading(false);
     };
@@ -2347,30 +2476,6 @@ function AdminScreen({ navigateTo, user, onLogout }) {
             <p>Listado completo de cuentas registradas</p>
           </div>
 
-          <div className="sac-admin-section">
-            <div className="sac-admin-section-header">
-              <div>
-                <h2>Consultas de contacto</h2>
-                <p>Mensajes recibidos de vecinos</p>
-              </div>
-              <span className="sac-map-reports-count">{loading ? "Cargando..." : `${consultas.length} consultas`}</span>
-            </div>
-            <div className="sac-admin-list">
-              {!loading && consultas.length === 0 && (
-                <p className="sac-admin-empty">No hay consultas de contacto.</p>
-              )}
-              {consultas.map((consulta) => (
-                <article className="sac-admin-contact-row" key={consulta.id_contacto}>
-                  <div>
-                    <strong>{consulta.asunto}</strong>
-                    <p>{consulta.mensaje}</p>
-                    <span>{consulta.usuario} · {consulta.email}</span>
-                  </div>
-                  <time>{consulta.fecha_contacto ? new Date(consulta.fecha_contacto).toLocaleString("es-AR") : ""}</time>
-                </article>
-              ))}
-            </div>
-          </div>
           <span className="sac-map-reports-count">{loading ? "Cargando..." : `${usuarios.length} usuarios`}</span>
         </div>
         <div className="sac-admin-users-list">

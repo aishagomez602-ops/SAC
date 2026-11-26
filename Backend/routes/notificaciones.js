@@ -5,19 +5,21 @@ const { verificarToken, verificarRol } =
     require("../middleware/auth");
 
 const router = express.Router();
-const verificarVecino = verificarRol("vecino");
+const verificarUsuarioNotificaciones = verificarRol("vecino", "administrador");
 
 
 // Obtener notificaciones
-router.get("/", verificarToken, verificarVecino, async (req, res) => {
+router.get("/", verificarToken, verificarUsuarioNotificaciones, async (req, res) => {
 
     try {
+        const filtroConsultasContacto =
+            req.usuario.rol === "administrador" ? "AND tipo = 'contacto'" : "";
 
         const [notificaciones] =
             await conexion.query(
                 `SELECT *
                  FROM notificaciones
-                 WHERE id_usuario = ?
+                 WHERE id_usuario = ? ${filtroConsultasContacto}
                  ORDER BY fecha_notificacion DESC`,
                 [req.usuario.id_usuario]
             );
@@ -41,14 +43,16 @@ router.get("/", verificarToken, verificarVecino, async (req, res) => {
 
 
 // Marcar todas como leídas
-router.put("/leer", verificarToken, verificarVecino, async (req, res) => {
+router.put("/leer", verificarToken, verificarUsuarioNotificaciones, async (req, res) => {
 
     try {
+        const filtroConsultasContacto =
+            req.usuario.rol === "administrador" ? "AND tipo = 'contacto'" : "";
 
         await conexion.query(
             `UPDATE notificaciones
              SET leida = TRUE
-             WHERE id_usuario = ?`,
+             WHERE id_usuario = ? ${filtroConsultasContacto}`,
             [req.usuario.id_usuario]
         );
 
